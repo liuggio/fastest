@@ -22,7 +22,7 @@ class ProcessesManagerTest extends TestCase
         $factory->expects($this->once())
             ->method('createAProcessForACustomCommand')
             ->with($this->anything(), $this->equalTo(1), $this->equalTo(1), $this->equalTo(true))
-            ->willReturn(new Process(['echo ', rand()], sys_get_temp_dir()));
+            ->willReturn(new Process(['echo ', (string) rand()], sys_get_temp_dir()));
 
         $manager = new ProcessesManager(1, $factory, 'echo "ciao"');
 
