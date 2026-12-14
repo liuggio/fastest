@@ -4,12 +4,15 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   json-validation:
     name: Json validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -30,27 +33,87 @@ jobs:
         exclude:
           - composer-deps: 'highest'
             php-unit-versions: '8.5.19'
-    name: Tests - PHP ${{ matrix.php-versions }} - Deps ${{ matrix.composer-deps }} - PHPUnit ${{ matrix.php-unit-versions }}
+        # A distinct composer-deps value adds separate jobs for these combinations.
+        include:
+          - php-versions: '8.0'
+            composer-deps: collections
+            collections: '1.2.0'
+            consumer: legacy
+          - php-versions: '8.0'
+            composer-deps: collections
+            collections: '^1.8'
+            consumer: legacy
+          - php-versions: '8.1'
+            composer-deps: collections
+            collections: '2.0.0'
+            consumer: legacy
+          - php-versions: '8.4'
+            composer-deps: collections
+            collections: '^2.6'
+            consumer: legacy
+          - php-versions: '8.4'
+            composer-deps: collections
+            collections: '3.0.0'
+            consumer: void
+          - php-versions: '8.5'
+            composer-deps: collections
+            collections: '^3.1'
+            consumer: void
+    name: >-
+      Tests - PHP ${{ matrix.php-versions }} -
+      ${{ matrix.collections && format('Collections {0}', matrix.collections)
+        || format('Deps {0} - PHPUnit {1}', matrix.composer-deps, matrix.php-unit-versions) }}
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php-versions }}
+          coverage: none
+          tools: ${{ matrix.collections && 'composer:v2, phpunit:9.6' || 'composer:v2' }}
 
       - name: Require PHPUnit
-        run: composer require "phpunit/phpunit:~${{ matrix.php-unit-versions }}" --no-update;
+        if: ${{ !matrix.collections }}
+        run: composer require "phpunit/phpunit:~${{ matrix.php-unit-versions }}" --no-update
 
       - name: Composer install
+        if: ${{ !matrix.collections }}
         uses: ramsey/composer-install@v1
         with:
           dependency-versions: "${{ matrix.composer-deps }}"
 
       - name: Static analysis
+        if: ${{ !matrix.collections }}
         run: bin/phpstan.phar analyze src tests
 
+      - name: Install dependencies for Doctrine Collections
+        if: matrix.collections
+        run: composer update --with doctrine/collections:"${{ matrix.collections }}" --no-interaction --prefer-dist
+
+      # PHPUnit's Composer dependency on deep-copy conflicts with Collections <1.6.8.
+      - name: Install standalone PHPUnit runner
+        if: matrix.collections
+        run: install -m 755 "$(command -v phpunit)" bin/phpunit
+
+      - name: Run queue compatibility tests
+        if: matrix.collections
+        run: bin/phpunit tests/Queue/TestsQueueTest.php
+
+      - name: Validate optimized autoloading
+        if: matrix.collections
+        run: composer dump-autoload --optimize --classmap-authoritative --strict-ambiguous
+
+      - name: Check caller and subclass compatibility
+        if: matrix.collections
+        run: |
+          cp tests/Queue/Fixture/${{ matrix.consumer }}-consumer.php.fixture bin/collections-consumer.php
+          php -d auto_prepend_file=vendor/autoload.php bin/collections-consumer.php
+          bin/phpstan.phar analyze bin/collections-consumer.php --no-progress
+
       - name: Run tests
+        env:
+          PHPUNIT_PRELOAD: ${{ matrix.collections && format('{0}/bin/phpunit', github.workspace) || '' }}
         run: |
           find tests/ -name "*Test.php" | php fastest -v
-          ./fastest -x phpunit.xml.dist -v "bin/phpunit {}"
-          bin/behat --config=adapters/Behat/behat.yml
+          php -d "auto_prepend_file=$PHPUNIT_PRELOAD" ./fastest -x phpunit.xml.dist -v "bin/phpunit {}"
+          php -d "auto_prepend_file=$PHPUNIT_PRELOAD" bin/behat --config=adapters/Behat/behat.yml
